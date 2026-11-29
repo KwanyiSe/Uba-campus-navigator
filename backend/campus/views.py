@@ -13,9 +13,8 @@ from unimap_project import settings
 from openrouteservice import convert
 import requests
 import json
-
-ORS_URL = "https://api.openrouteservice.org/v2/directions/foot-walking"
-
+#make sure you always check this urls becouse they mail me thea last time with new url and when its change the route wont work again 
+ORS_URL = "https://api.heigit.org/openrouteservice/v2/directions/foot-walking"
 
 class BuildingList(generics.ListAPIView):
     """
@@ -133,33 +132,65 @@ def campus_map(request, short_name=None):
     }
 
     return render(request, "campus_map.html", context)
-
-
 # Route API
 @api_view(["GET"])
 def get_route(request):
-    start = request.GET.get("start")  # "lat,lng"
-    end = request.GET.get("end")      # "lat,lng"
+    start = request.GET.get("start")
+    end = request.GET.get("end")
 
     if not start or not end:
-        return Response({"error": "start and end parameters required"}, status=400)
+        return Response(
+            {"error": "start and end parameters required"},
+            status=400
+        )
+
+    ors_key = getattr(settings, "ORS_KEY", "").strip()
+
+    if not ors_key:
+        return Response(
+            {"error": "Routing service API key is not configured."},
+            status=503
+        )
 
     try:
-        start_lat, start_lng = map(float, start.split(","))
-        end_lat, end_lng = map(float, end.split(","))
+        # Parse coordinates
+        start_parts = start.split(",")
+        end_parts = end.split(",")
+
+        if len(start_parts) != 2 or len(end_parts) != 2:
+            raise ValueError("Invalid coordinate format")
+
+        start_lat, start_lng = map(float, start_parts)
+        end_lat, end_lng = map(float, end_parts)
+
         values = (start_lat, start_lng, end_lat, end_lng)
-        if not all(-90 <= values[i] <= 90 for i in (0, 2)) or not all(-180 <= values[i] <= 180 for i in (1, 3)):
-            return Response({"error": "Coordinates are outside valid latitude/longitude ranges."}, status=400)
-        # GPS readings with tiny floating-point differences should reuse a route.
+
+        if (
+            not all(-90 <= values[i] <= 90 for i in (0, 2))
+            or not all(-180 <= values[i] <= 180 for i in (1, 3))
+        ):
+            return Response(
+                {"error": "Coordinates are outside valid latitude/longitude ranges."},
+                status=400
+            )
+
+        # Normalize coordinates for caching
         normalized = tuple(round(value, 5) for value in values)
-        cache_key = "route:v2:" + ":".join(f"{value:.5f}" for value in normalized)
+
+        cache_key = "route:v3:" + ":".join(
+            f"{value:.5f}" for value in normalized
+        )
+
         cached = cache.get(cache_key)
+
         if cached is not None:
             response = Response(cached)
             response["Cache-Control"] = "private, max-age=60"
             return response
 
         start_lat, start_lng, end_lat, end_lng = normalized
+
+        # ORS requires longitude, latitude order
         payload = {
             "coordinates": [
                 [start_lng, start_lat],
@@ -168,41 +199,130 @@ def get_route(request):
         }
 
         headers = {
-            "Authorization": settings.ORS_KEY,
-            "Content-Type": "application/json"
+            "Authorization": ors_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json"
         }
 
-        ors_response = requests.post(ORS_URL, json=payload, headers=headers, timeout=(4, 12))
-        ors_response.raise_for_status()  # auto-throws exception on non-200
+        # Request walking directions
+        ors_response = requests.post(
+            ORS_URL,
+            json=payload,
+            headers=headers,
+            timeout=(5, 25)
+        )
+
+        if not ors_response.ok:
+            print(
+                "UNIMAP ORS ERROR:",
+                ors_response.status_code,
+                ors_response.text[:1000]
+            )
+
+            if ors_response.status_code in (401, 403):
+                return Response(
+                    {"error": "OpenRouteService rejected the API key."},
+                    status=502
+                )
+
+            if ors_response.status_code == 429:
+                return Response(
+                    {"error": "Routing request limit reached. Try again later."},
+                    status=503
+                )
+
+            if ors_response.status_code in (400, 404, 422):
+                return Response(
+                    {"error": "No walking route was found between these locations."},
+                    status=422
+                )
+
+            return Response(
+                {"error": "The routing service is temporarily unavailable."},
+                status=502
+            )
 
         data = ors_response.json()
-        if "routes" not in data or not data["routes"]:
-            return Response({"error": "Invalid ORS response"}, status=500)
+
+        if not data.get("routes"):
+            return Response(
+                {"error": "No walking route was returned."},
+                status=422
+            )
 
         route = data["routes"][0]
-        decoded = convert.decode_polyline(route["geometry"])
-        geometry = decoded["coordinates"]
-        summary = route["summary"]
+        geometry = route.get("geometry")
+        summary = route.get("summary")
+
+        if not geometry or not summary:
+            return Response(
+                {"error": "The routing service returned incomplete route data."},
+                status=502
+            )
+
+        # Decode route geometry
+        decoded = convert.decode_polyline(geometry)
+        coordinates = decoded.get("coordinates", [])
+
+        if not coordinates:
+            return Response(
+                {"error": "The returned route contains no coordinates."},
+                status=502
+            )
 
         result = {
-            "coordinates": geometry,
+            "coordinates": coordinates,
             "distance": summary["distance"],
             "duration": format_duration(summary["duration"])
         }
 
-        cache.set(cache_key, result, 600)  # successful route results only; 10 minutes
+        # Cache successful results for 10 minutes
+        cache.set(cache_key, result, 600)
+
         response = Response(result)
         response["Cache-Control"] = "private, max-age=60"
+
         return response
 
-    except (TypeError, ValueError):
-        return Response({"error": "Coordinates must be supplied as lat,lng pairs."}, status=400)
-    except requests.RequestException:
-        return Response({"error": "The routing service is temporarily unavailable. Please try again."}, status=502)
-    except (KeyError, IndexError, TypeError, ValueError):
-        return Response({"error": "The routing service returned an invalid route."}, status=502)
+    except (TypeError, ValueError) as exc:
+        print("UNIMAP COORDINATE ERROR:", repr(exc))
 
+        return Response(
+            {"error": "Coordinates must be supplied as lat,lng pairs."},
+            status=400
+        )
 
+    except requests.exceptions.Timeout as exc:
+        print("UNIMAP ORS TIMEOUT:", repr(exc))
+
+        return Response(
+            {"error": "The routing service took too long to respond."},
+            status=504
+        )
+
+    except requests.exceptions.ConnectionError as exc:
+        print("UNIMAP ORS CONNECTION ERROR:", repr(exc))
+
+        return Response(
+            {"error": "Could not connect to the routing service."},
+            status=502
+        )
+
+    except requests.exceptions.RequestException as exc:
+        print("UNIMAP ORS REQUEST ERROR:", repr(exc))
+
+        return Response(
+            {"error": "An error occurred while contacting the routing service."},
+            status=502
+        )
+
+    except Exception as exc:
+        print("UNIMAP ROUTING ERROR:", repr(exc))
+
+        return Response(
+            {"error": "An unexpected error occurred while creating the route."},
+            status=500
+        )
 # Helper
 def format_duration(seconds: float):
     seconds = int(seconds)
