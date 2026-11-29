@@ -9,13 +9,47 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>UNIMAP — Campus Map</title>
 <link rel="manifest" href="{% static 'pwa/manifest.json' %}">
-<link rel="stylesheet" href="{% static 'css/campus-map.css' %}?v=20261111-community-entry-fix3">
+<link rel="stylesheet" href="{% static 'css/campus-map.css' %}?v=20261129-google-satellite-fix2">
 <link rel="apple-touch-icon" href="{% static 'pwa/icon-192.png' %}">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.css">
-<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.Default.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/leaflet.markercluster/dist/leaflet.markercluster.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+      onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster/dist/MarkerCluster.css"
+      onerror="this.onerror=null;this.href='https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.css'">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster/dist/MarkerCluster.Default.css"
+      onerror="this.onerror=null;this.href='https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.Default.css'">
+<script>
+window.__unimapLeafletReady = (async function () {
+  function loadFirstAvailable(urls) {
+    return new Promise((resolve, reject) => {
+      let index = 0;
+      function attempt() {
+        if (index >= urls.length) {
+          reject(new Error("Could not load " + urls[0]));
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = urls[index++];
+        script.onload = resolve;
+        script.onerror = () => { script.remove(); attempt(); };
+        document.head.appendChild(script);
+      }
+      attempt();
+    });
+  }
+  await loadFirstAvailable([
+    "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js",
+    "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  ]);
+  try {
+    await loadFirstAvailable([
+      "https://cdn.jsdelivr.net/npm/leaflet.markercluster/dist/leaflet.markercluster.js",
+      "https://unpkg.com/leaflet.markercluster/dist/leaflet.markercluster.js"
+    ]);
+  } catch (error) {
+    console.warn("UNIMAP: Marker clustering unavailable; using regular markers.", error);
+  }
+})();
+</script>
 </head>
 <body>
 <div id="map"></div>
@@ -261,10 +295,27 @@
   <div class="splash-progress"><span></span></div>
 </div>
 {% endif %}
-<script src="{% static 'js/campus-map.js' %}?v=20261111-community-entry-fix3"></script>
+<script>
+(async function () {
+  const activity = document.getElementById("activityList");
+  try {
+    await window.__unimapLeafletReady;
+    const appScript = document.createElement("script");
+    appScript.src = "{% static 'js/campus-map.js' %}?v=20261129-google-satellite-fix2";
+    appScript.onerror = () => {
+      if (activity) activity.innerHTML = '<div class="activity-card"><div class="activity-main"><div class="activity-title">UNIMAP map script failed to load</div><div class="activity-sub">Refresh the page. If the issue continues, check the static-file deployment.</div></div></div>';
+      console.error("UNIMAP: campus-map.js failed to load.");
+    };
+    document.body.appendChild(appScript);
+  } catch (error) {
+    if (activity) activity.innerHTML = '<div class="activity-card"><div class="activity-main"><div class="activity-title">Map libraries could not load</div><div class="activity-sub">Check your internet connection or browser content blockers, then refresh.</div></div></div>';
+    console.error("UNIMAP: required map library failed to load.", error);
+  }
+})();
+</script>
 <script>
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register("{% static 'pwa/service-worker.js' %}?v=20261016-cache-policy").catch(console.error));
+  window.addEventListener('load', () => navigator.serviceWorker.register("{% static 'pwa/service-worker.js' %}?v=20261129-google-satellite-fix2").catch(console.error));
 }
 </script>
 </body>

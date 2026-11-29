@@ -2,6 +2,12 @@ function initUnimapMap() {
   if (window.__unimapMapCleanup) return;
   const root = document.getElementById('unimap-map-app');
   if (!root) return;
+  const activityTarget = document.getElementById('activityList');
+  if (!window.L) {
+    if (activityTarget) activityTarget.innerHTML = '<div class="activity-card"><div class="activity-main"><div class="activity-title">Map library unavailable</div><div class="activity-sub">Please refresh the page. If this continues, check your internet connection or browser content blockers.</div></div></div>';
+    console.error('UNIMAP: Leaflet did not load from either configured CDN.');
+    return;
+  }
   const apiUrl = root.dataset.apiUrl;
   const routeUrl = root.dataset.routeUrl;
   const activityUrl = root.dataset.activityUrl || '';
@@ -48,7 +54,7 @@ function initUnimapMap() {
   try { boundary = JSON.parse(root.dataset.boundary || '[]'); } catch { boundary = []; }
 
   const map = L.map('map', {
-    zoomControl:false, attributionControl:false, minZoom:15, maxZoom:20,
+    zoomControl:false, attributionControl:false, minZoom:15, maxZoom:19,
     zoomSnap:.5, bounceAtZoomLimits:false, maxBoundsViscosity:1.0
   });
   window.__unimapMapCleanup = () => {
@@ -60,9 +66,29 @@ function initUnimapMap() {
   map.getPane('campusMask').style.zIndex = 350;
   map.getPane('campusMask').classList.add('campus-mask-pane');
 
-  const satellite = L.tileLayer('https://mt1.google.com/vt/lyrs=s&hl=en&x={x}&y={y}&z={z}', {
-    maxZoom:20,minZoom:15,subdomains:['mt1'],detectRetina:false,keepBuffer:8,
-    updateWhenIdle:true,updateWhenZooming:false
+  // Google satellite imagery. The map itself is capped at zoom 19 so users
+  // cannot zoom into levels beyond the configured campus detail limit.
+  const satellite = L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+    maxZoom:20,minZoom:15,
+    subdomains:['mt0','mt1','mt2','mt3'],
+    detectRetina:false,keepBuffer:8,
+    updateWhenIdle:true,updateWhenZooming:false,
+    attribution:'&copy; Google'
+  });
+  let satelliteTileErrors = 0;
+  satellite.on('tileerror', () => {
+    satelliteTileErrors += 1;
+    if (satelliteTileErrors >= 3 && baseMode === 'satellite' && map.hasLayer(satellite)) {
+      map.removeLayer(satellite);
+      darkTiles.addTo(map);
+      baseMode = 'dark';
+      const notice = document.getElementById('mapToast');
+      if (notice) {
+        notice.textContent = 'Google satellite imagery unavailable; showing the standard map.';
+        notice.style.display = 'block';
+        window.setTimeout(() => { notice.style.display = 'none'; }, 3000);
+      }
+    }
   });
   const darkTiles = L.tileLayer('https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
     maxZoom:20,minZoom:1,attribution:'&copy; OpenStreetMap contributors &copy; CARTO'
@@ -70,7 +96,9 @@ function initUnimapMap() {
   satellite.addTo(map);
 
   let baseMode='satellite', boundaryLayer=null, boundaryMask=null;
-  const cluster=L.markerClusterGroup({showCoverageOnHover:false,maxClusterRadius:42,disableClusteringAtZoom:19});
+  const cluster = (typeof L.markerClusterGroup === 'function')
+    ? L.markerClusterGroup({showCoverageOnHover:false,maxClusterRadius:42,disableClusteringAtZoom:19})
+    : L.layerGroup();
   const visibleLayer=L.layerGroup();
   let buildings=[], userMarker=null, accuracyCircle=null, lastHeading=0;
   let routeStart=null, routeEnd=null, routeLine=null, selectedBuilding=null;
@@ -174,7 +202,12 @@ function initUnimapMap() {
       if (input && input.value.trim()) renderResults(input.value.trim().toLowerCase());
       updateActivity();
       loadRealActivities();
-    }).catch(()=>toast('Could not load campus places'));
+    }).catch(error=>{
+      console.error('UNIMAP: building API request failed:', error);
+      toast('Could not load campus places');
+      const target=$('activityList');
+      if(target) target.innerHTML='<div class="activity-card"><div class="activity-main"><div class="activity-title">Campus places could not load</div><div class="activity-sub">Check your connection and refresh. Your account and saved data have not been changed.</div></div></div>';
+    });
 
   function showActivityItems(items){
     const target=$('activityList'); target.innerHTML='';
