@@ -173,7 +173,7 @@ function initUnimapMap() {
   }
   function closePlace(){$('placeSheet').classList.remove('open');$('placeSheet').setAttribute('aria-hidden','true');selectedBuilding=null}
   $('placeClose').onclick=closePlace;
-  $('placeViewMap').onclick=()=>{if(selectedBuilding){map.flyTo([selectedBuilding.latitude,selectedBuilding.longitude],19,{duration:.65});closePlace()}};
+  $('placeViewMap').onclick=()=>{if(selectedBuilding){map.flyTo([selectedBuilding.latitude,selectedBuilding.longitude],getBuildingFocusZoom(),{duration:.65});closePlace()}};
   $('placeDirections').onclick=()=>{if(selectedBuilding)window.unimapNavigate(selectedBuilding.latitude,selectedBuilding.longitude)};
   $('placeShare').onclick=()=>{if(!selectedBuilding)return;const text=`${selectedBuilding.name} — UNIMAP`;if(navigator.share)navigator.share({title:selectedBuilding.name,text}).catch(()=>{});else{navigator.clipboard?.writeText(text);toast('Place copied to clipboard')}};
   $('placeSave').onclick=()=>toast('Save will be connected to your profile');
@@ -232,12 +232,51 @@ function initUnimapMap() {
   }
 
   const input=$('buildingSearch'),results=$('searchResults');
+  let buildingFocusSequence=0;
+  function getBuildingFocusZoom(){
+    const size=map.getSize();
+    const width=Math.max(1,size.x);
+    const height=Math.max(1,size.y);
+    let preferred=19;
+    if(width<420 || height<560) preferred=17;
+    else if(width<700 || height<760) preferred=18;
+    const max=typeof map.getMaxZoom==='function' ? map.getMaxZoom() : 19;
+    const min=typeof map.getMinZoom==='function' ? map.getMinZoom() : 1;
+    return Math.max(min,Math.min(preferred,max,19));
+  }
+
   function focusBuilding(b){
-    results.style.display='none';input.value=b.name;
+    if(!b || !Number.isFinite(Number(b.latitude)) || !Number.isFinite(Number(b.longitude))) return;
+    results.style.display='none';
+    input.value=b.name||'';
     document.querySelectorAll('.category-chip').forEach(x=>x.classList.remove('active'));
-    document.querySelector('.category-chip[data-category="all"]').classList.add('active');
-    renderVisibleMarkers('all');map.flyTo([b.latitude,b.longitude],19,{duration:.65});
-    setTimeout(()=>{if(cluster.hasLayer(b.marker))cluster.zoomToShowLayer(b.marker,()=>openPlace(b));else openPlace(b)},180);
+    const allChip=document.querySelector('.category-chip[data-category="all"]');
+    if(allChip) allChip.classList.add('active');
+    renderVisibleMarkers('all');
+
+    const destination=L.latLng(Number(b.latitude),Number(b.longitude));
+    const zoom=getBuildingFocusZoom();
+    const focusToken=++buildingFocusSequence;
+    let opened=false;
+    const revealAndOpen=()=>{
+      if(opened || focusToken!==buildingFocusSequence) return;
+      opened=true;
+      map.invalidateSize({pan:false});
+      if(cluster && typeof cluster.zoomToShowLayer==='function' && cluster.hasLayer(b.marker)){
+        cluster.zoomToShowLayer(b.marker,()=>{if(focusToken===buildingFocusSequence)openPlace(b)});
+        // Defensive fallback for plugin/browser combinations that fail to call back.
+        window.setTimeout(()=>{if(focusToken===buildingFocusSequence && selectedBuilding!==b)openPlace(b)},900);
+      }else{
+        openPlace(b);
+      }
+    };
+
+    map.whenReady(()=>{
+      map.flyTo(destination,zoom,{duration:.7});
+      map.once('moveend',revealAndOpen);
+      // A short fallback also covers searches when the map was already at that point.
+      window.setTimeout(revealAndOpen,850);
+    });
   }
   function renderResults(q){
     if(!q){results.style.display='none';return}
@@ -252,7 +291,10 @@ function initUnimapMap() {
   document.querySelectorAll('.category-chip').forEach(btn=>btn.addEventListener('click',()=>{document.querySelectorAll('.category-chip').forEach(x=>x.classList.remove('active'));btn.classList.add('active');renderVisibleMarkers(btn.dataset.category);saveMapState()}));
 
   let compassStarted=false;
+  let compassStarting=null;
   let compassHasHeading=false;
+  let relativeAlphaReference=null;
+  let relativeHeadingReference=0;
   let targetHeading=null;
   let headingAnimationFrame=null;
   let headingFrameTime=0;
@@ -337,68 +379,90 @@ function initUnimapMap() {
 
   function orientation(event){
     const now=performance.now();
-    // Some browsers fire both event names for the same sensor sample.
     if(now-lastOrientationEventAt<8 && event.type==='deviceorientation') return;
     lastOrientationEventAt=now;
 
     let heading=null;
+    let source='sensor';
 
-    // iOS Safari exposes a calibrated compass heading on this property.
+    // iOS Safari supplies a calibrated heading directly.
     if(typeof event.webkitCompassHeading==='number' &&
        Number.isFinite(event.webkitCompassHeading)){
       heading=event.webkitCompassHeading;
-    }
-    // On Android/Chromium, only use alpha when the browser marks it absolute.
-    // Relative alpha is not north-referenced and would make the compass lie.
-    else if(event.absolute===true &&
-            typeof event.alpha==='number' &&
-            Number.isFinite(event.alpha)){
-      heading=360-event.alpha+getScreenAngle();
+    }else if(typeof event.alpha==='number' && Number.isFinite(event.alpha)){
+      if(event.absolute===true){
+        // Absolute alpha is referenced to the earth's coordinate frame.
+        heading=360-event.alpha+getScreenAngle();
+        relativeAlphaReference=null;
+      }else{
+        // Relative alpha is not north-calibrated, but its changes still track
+        // how the handset turns. Use it to rotate the marker when no absolute
+        // heading is exposed by the browser.
+        if(relativeAlphaReference===null){
+          relativeAlphaReference=event.alpha;
+          relativeHeadingReference=lastHeading;
+        }
+        heading=relativeHeadingReference+(relativeAlphaReference-event.alpha)+getScreenAngle();
+        source='relative';
+      }
     }
 
-    if(heading!==null) setHeading(heading,'sensor');
+    if(heading!==null) setHeading(heading,source);
   }
 
   async function startCompass(){
     if(compassStarted) return true;
+    if(compassStarting) return compassStarting;
 
-    if(!('DeviceOrientationEvent' in window)){
-      toast('This browser does not provide a device compass.');
-      return false;
-    }
-
-    if(typeof DeviceOrientationEvent.requestPermission==='function'){
-      try{
-        const permission=await DeviceOrientationEvent.requestPermission();
-        if(permission!=='granted'){
-          toast('Allow motion and orientation access to use the compass.');
-          return false;
-        }
-      }catch(error){
-        console.warn('UNIMAP compass permission error:',error);
-        toast('Could not access compass sensors. Check browser permissions.');
+    compassStarting=(async()=>{
+      if(!('DeviceOrientationEvent' in window)){
+        toast('This browser does not provide a device compass.');
         return false;
       }
-    }
 
-    // Listen to both event variants. The handler accepts calibrated/absolute
-    // headings only, except for iOS's webkitCompassHeading.
-    window.addEventListener('deviceorientationabsolute',orientation,true);
-    window.addEventListener('deviceorientation',orientation,true);
-    compassStarted=true;
-
-    // Give the browser a moment to deliver its first sensor sample.
-    window.setTimeout(()=>{
-      if(!compassHasHeading && !compassUnavailableNotified){
-        compassUnavailableNotified=true;
-        toast('No calibrated compass heading is available. Check device sensor support and permissions.');
+      if(typeof DeviceOrientationEvent.requestPermission==='function'){
+        try{
+          const permission=await DeviceOrientationEvent.requestPermission();
+          if(permission!=='granted'){
+            toast('Allow motion and orientation access to use the compass.');
+            return false;
+          }
+        }catch(error){
+          console.warn('UNIMAP compass permission error:',error);
+          toast('Could not access compass sensors. Check browser permissions.');
+          return false;
+        }
       }
-    },2500);
 
-    return true;
+      window.addEventListener('deviceorientationabsolute',orientation,true);
+      window.addEventListener('deviceorientation',orientation,true);
+      compassStarted=true;
+
+      window.setTimeout(()=>{
+        if(!compassHasHeading && !compassUnavailableNotified){
+          compassUnavailableNotified=true;
+          toast('No compass reading yet. Check device sensor support and permissions.');
+        }
+      },3000);
+      return true;
+    })();
+
+    try{return await compassStarting;}
+    finally{compassStarting=null;}
   }
 
   // Permission prompts must be initiated by a deliberate user action.
+  // Ask for motion/orientation access on the first deliberate screen touch.
+  // The permission request is invoked from the gesture handler for iOS Safari.
+  let firstCompassGestureHandled=false;
+  function handleFirstCompassGesture(){
+    if(firstCompassGestureHandled) return;
+    firstCompassGestureHandled=true;
+    startCompass();
+  }
+  window.addEventListener('pointerdown',handleFirstCompassGesture,{once:true,capture:true});
+  window.addEventListener('touchstart',handleFirstCompassGesture,{once:true,capture:true,passive:true});
+
   function locate(){
     startCompass();
     map.locate({
