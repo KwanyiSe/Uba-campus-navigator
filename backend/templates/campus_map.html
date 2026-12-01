@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>UNIMAP — Campus Map</title>
 <link rel="manifest" href="{% static 'pwa/manifest.json' %}">
-<link rel="stylesheet" href="{% static 'css/campus-map.css' %}?v=20261201-compass-marker-search-responsive-v2">
+<link rel="stylesheet" href="{% static 'css/campus-map.css' %}?v=20261201-compass-navigation-marker-fix-v3">
 <link rel="apple-touch-icon" href="{% static 'pwa/icon-192.png' %}">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
       onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'">
@@ -301,7 +301,7 @@ window.__unimapLeafletReady = (async function () {
   try {
     await window.__unimapLeafletReady;
     const appScript = document.createElement("script");
-    appScript.src = "{% static 'js/campus-map.js' %}?v=20261201-compass-marker-search-responsive-v2";
+    appScript.src = "{% static 'js/campus-map.js' %}?v=20261201-compass-navigation-marker-fix-v3";
     appScript.onerror = () => {
       if (activity) activity.innerHTML = '<div class="activity-card"><div class="activity-main"><div class="activity-title">UNIMAP map script failed to load</div><div class="activity-sub">Refresh the page. If the issue continues, check the static-file deployment.</div></div></div>';
       console.error("UNIMAP: campus-map.js failed to load.");
@@ -315,7 +315,7 @@ window.__unimapLeafletReady = (async function () {
 </script>
 <script>
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register("{% static 'pwa/service-worker.js' %}?v=20261201-compass-marker-search-responsive-v2").catch(console.error));
+  window.addEventListener('load', () => navigator.serviceWorker.register("{% static 'pwa/service-worker.js' %}?v=20261201-compass-navigation-marker-fix-v3").catch(console.error));
 }
 </script>
 </body>

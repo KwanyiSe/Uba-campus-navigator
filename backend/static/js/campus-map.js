@@ -301,163 +301,96 @@ function initUnimapMap() {
   let lastSensorHeading=null;
   let lastOrientationEventAt=0;
   let compassUnavailableNotified=false;
+  let lastGpsHeadingAt=0;
+  let gpsWatchId=null;
 
-  function normalizeHeading(value){
-    return ((value % 360) + 360) % 360;
-  }
+  function normalizeHeading(value){return ((value%360)+360)%360;}
 
-  function setHeading(value, source='sensor'){
-    if(typeof value!=='number' || !Number.isFinite(value)) return;
+  function setHeading(value,source='sensor'){
+    if(typeof value!=='number'||!Number.isFinite(value))return;
     const heading=normalizeHeading(value);
-
-    // Ignore duplicate readings and tiny sensor noise, but preserve real turns.
     if(lastSensorHeading!==null){
       const delta=((heading-lastSensorHeading+540)%360)-180;
-      if(Math.abs(delta)<0.2) return;
+      if(Math.abs(delta)<0.35)return;
     }
-
     lastSensorHeading=heading;
     targetHeading=heading;
     compassHasHeading=true;
-
-    if(headingAnimationFrame===null){
-      headingFrameTime=0;
-      headingAnimationFrame=requestAnimationFrame(renderHeadingFrame);
-    }
-
+    if(headingAnimationFrame===null){headingFrameTime=0;headingAnimationFrame=requestAnimationFrame(renderHeadingFrame);}
     const button=$('compassBtn');
-    if(button){
-      button.classList.add('compass-active');
-      button.setAttribute('aria-pressed','true');
-      button.title=source==='gps'
-        ? 'Compass direction estimated from movement'
-        : 'Compass active';
-    }
+    if(button){button.classList.add('compass-active');button.setAttribute('aria-pressed','true');button.title=source==='gps'?'Direction estimated from GPS movement':'Compass active';}
   }
 
-  // The compass needle points to north, so it turns opposite to the phone.
-  // The blue user-direction marker points where the top of the phone faces.
   function renderHeadingFrame(timestamp){
     if(targetHeading===null){headingAnimationFrame=null;return;}
-
-    const elapsed=headingFrameTime ? Math.min(timestamp-headingFrameTime,50) : 16.7;
+    const elapsed=headingFrameTime?Math.min(timestamp-headingFrameTime,50):16.7;
     headingFrameTime=timestamp;
     const delta=((targetHeading-lastHeading+540)%360)-180;
-
-    if(Math.abs(delta)<0.35){
-      lastHeading=targetHeading;
-    }else{
-      const blend=1-Math.exp(-elapsed/95);
-      lastHeading=normalizeHeading(lastHeading+delta*blend);
-    }
-
-    const shownHeading=normalizeHeading(lastHeading);
+    if(Math.abs(delta)<0.4)lastHeading=targetHeading;
+    else lastHeading=normalizeHeading(lastHeading+delta*(1-Math.exp(-elapsed/85)));
+    const shown=normalizeHeading(lastHeading);
     const needle=document.querySelector('.compass-orb .needle');
-    if(needle) needle.style.transform=`translateX(-50%) rotate(${-shownHeading}deg)`;
-
-    const userHeading=document.querySelector('.user-heading');
-    if(userHeading) userHeading.style.transform=`translateX(-50%) rotate(${shownHeading}deg)`;
-
-    const markerRoot=document.querySelector('.user-location');
-    if(markerRoot) markerRoot.dataset.heading=String(Math.round(shownHeading));
-
-    if(Math.abs(((targetHeading-lastHeading+540)%360)-180)>0.35){
-      headingAnimationFrame=requestAnimationFrame(renderHeadingFrame);
-    }else{
-      lastHeading=targetHeading;
-      headingFrameTime=0;
-      headingAnimationFrame=null;
-    }
+    if(needle)needle.style.transform=`translateX(-50%) rotate(${-shown}deg)`;
+    // Apply the direction directly to the live Leaflet marker element. This avoids
+    // relying on a document-wide selector that can miss a recreated marker.
+    const markerElement=userMarker&&userMarker.getElement();
+    const arrow=markerElement&&markerElement.querySelector('.user-heading');
+    if(arrow)arrow.style.transform=`translateX(-50%) rotate(${shown}deg)`;
+    const markerRoot=markerElement&&markerElement.querySelector('.user-location');
+    if(markerRoot)markerRoot.dataset.heading=String(Math.round(shown));
+    if(Math.abs(((targetHeading-lastHeading+540)%360)-180)>0.4)headingAnimationFrame=requestAnimationFrame(renderHeadingFrame);
+    else{lastHeading=targetHeading;headingFrameTime=0;headingAnimationFrame=null;}
   }
 
   function getScreenAngle(){
-    const angle=window.screen?.orientation?.angle;
-    if(typeof angle==='number' && Number.isFinite(angle)) return angle;
-    const legacy=window.orientation;
-    return typeof legacy==='number' ? legacy : 0;
+    const a=window.screen&&window.screen.orientation&&window.screen.orientation.angle;
+    if(typeof a==='number'&&Number.isFinite(a))return a;
+    return typeof window.orientation==='number'?window.orientation:0;
   }
 
   function orientation(event){
     const now=performance.now();
-    if(now-lastOrientationEventAt<8 && event.type==='deviceorientation') return;
+    if(event.type==='deviceorientation'&&now-lastOrientationEventAt<12)return;
     lastOrientationEventAt=now;
-
-    let heading=null;
-    let source='sensor';
-
-    // iOS Safari supplies a calibrated heading directly.
-    if(typeof event.webkitCompassHeading==='number' &&
-       Number.isFinite(event.webkitCompassHeading)){
+    let heading=null,source='sensor';
+    if(typeof event.webkitCompassHeading==='number'&&Number.isFinite(event.webkitCompassHeading)){
       heading=event.webkitCompassHeading;
-    }else if(typeof event.alpha==='number' && Number.isFinite(event.alpha)){
-      if(event.absolute===true){
-        // Absolute alpha is referenced to the earth's coordinate frame.
-        heading=360-event.alpha+getScreenAngle();
-        relativeAlphaReference=null;
-      }else{
-        // Relative alpha is not north-calibrated, but its changes still track
-        // how the handset turns. Use it to rotate the marker when no absolute
-        // heading is exposed by the browser.
-        if(relativeAlphaReference===null){
-          relativeAlphaReference=event.alpha;
-          relativeHeadingReference=lastHeading;
-        }
+    }else if(typeof event.alpha==='number'&&Number.isFinite(event.alpha)){
+      // Absolute alpha is north-referenced. Relative alpha is still useful for
+      // rotating the arrow as the handset turns, but is not a calibrated compass.
+      if(event.absolute===true){heading=360-event.alpha+getScreenAngle();relativeAlphaReference=null;}
+      else{
+        if(relativeAlphaReference===null){relativeAlphaReference=event.alpha;relativeHeadingReference=lastHeading;}
         heading=relativeHeadingReference+(relativeAlphaReference-event.alpha)+getScreenAngle();
         source='relative';
       }
     }
-
-    if(heading!==null) setHeading(heading,source);
+    if(heading!==null)setHeading(heading,source);
   }
 
   async function startCompass(){
-    if(compassStarted) return true;
-    if(compassStarting) return compassStarting;
-
+    if(compassStarted)return true;
+    if(compassStarting)return compassStarting;
     compassStarting=(async()=>{
-      if(!('DeviceOrientationEvent' in window)){
-        toast('This browser does not provide a device compass.');
-        return false;
-      }
-
+      if(!('DeviceOrientationEvent'in window)){toast('This device/browser does not expose a compass sensor.');return false;}
       if(typeof DeviceOrientationEvent.requestPermission==='function'){
-        try{
-          const permission=await DeviceOrientationEvent.requestPermission();
-          if(permission!=='granted'){
-            toast('Allow motion and orientation access to use the compass.');
-            return false;
-          }
-        }catch(error){
-          console.warn('UNIMAP compass permission error:',error);
-          toast('Could not access compass sensors. Check browser permissions.');
-          return false;
-        }
+        try{const permission=await DeviceOrientationEvent.requestPermission();if(permission!=='granted'){toast('Motion access was not allowed. Enable it in browser settings.');return false;}}
+        catch(error){console.warn('UNIMAP compass permission error:',error);toast('Could not request compass permission.');return false;}
       }
-
       window.addEventListener('deviceorientationabsolute',orientation,true);
       window.addEventListener('deviceorientation',orientation,true);
       compassStarted=true;
-
-      window.setTimeout(()=>{
-        if(!compassHasHeading && !compassUnavailableNotified){
-          compassUnavailableNotified=true;
-          toast('No compass reading yet. Check device sensor support and permissions.');
-        }
-      },3000);
+      window.setTimeout(()=>{if(!compassHasHeading&&!compassUnavailableNotified){compassUnavailableNotified=true;toast('No compass sensor reading received. Try the compass button or check device support.');}},4500);
       return true;
     })();
-
-    try{return await compassStarting;}
-    finally{compassStarting=null;}
+    try{return await compassStarting;}finally{compassStarting=null;}
   }
 
-  // Permission prompts must be initiated by a deliberate user action.
-  // Ask for motion/orientation access on the first deliberate screen touch.
-  // The permission request is invoked from the gesture handler for iOS Safari.
   let firstCompassGestureHandled=false;
   function handleFirstCompassGesture(){
-    if(firstCompassGestureHandled) return;
+    if(firstCompassGestureHandled)return;
     firstCompassGestureHandled=true;
+    // Call directly inside the first user gesture for iOS permission rules.
     startCompass();
   }
   window.addEventListener('pointerdown',handleFirstCompassGesture,{once:true,capture:true});
@@ -476,37 +409,23 @@ function initUnimapMap() {
 
   map.on('locationfound',e=>{
     if(!userMarker){
-      userMarker=L.marker(e.latlng,{
-        interactive:false,
-        icon:L.divIcon({
-          className:'',
-          html:'<div class="user-location"><div class="user-heading"></div></div>',
-          iconSize:[18,18],
-          iconAnchor:[9,9]
-        })
-      }).addTo(map);
-      accuracyCircle=L.circle(e.latlng,{
-        radius:Math.max(e.accuracy,25),
-        color:'#4d9aff',
-        fillColor:'#4d9aff',
-        fillOpacity:.12,
-        weight:1,
-        interactive:false
-      }).addTo(map);
-    }else{
-      userMarker.setLatLng(e.latlng);
-      accuracyCircle.setLatLng(e.latlng);
-      accuracyCircle.setRadius(Math.max(e.accuracy,25));
+      userMarker=L.marker(e.latlng,{interactive:false,icon:L.divIcon({className:'',html:'<div class="user-location"><div class="user-heading"></div></div>',iconSize:[18,18],iconAnchor:[9,9]})}).addTo(map);
+      accuracyCircle=L.circle(e.latlng,{radius:Math.max(e.accuracy,25),color:'#4d9aff',fillColor:'#4d9aff',fillOpacity:.12,weight:1,interactive:false}).addTo(map);
+      // A compass reading may arrive before the GPS marker is created.
+      const initialArrow=userMarker.getElement()?.querySelector('.user-heading');
+      if(initialArrow)initialArrow.style.transform=`translateX(-50%) rotate(${normalizeHeading(lastHeading)}deg)`;
+    }else{userMarker.setLatLng(e.latlng);accuracyCircle.setLatLng(e.latlng);accuracyCircle.setRadius(Math.max(e.accuracy,25));}
+    // GPS course is only a fallback while moving; never overwrite a live
+    // compass reading with noisy stationary GPS heading.
+    if(typeof e.heading==='number'&&Number.isFinite(e.heading)&&e.heading>=0&&typeof e.speed==='number'&&e.speed>0.8&&Date.now()-lastGpsHeadingAt>1200){
+      lastGpsHeadingAt=Date.now();
+      if(!compassHasHeading)setHeading(e.heading,'gps');
     }
-
-    // GPS course is a useful fallback while the user is moving. It is not
-    // used while stationary because GPS cannot determine a reliable heading.
-    if(typeof e.heading==='number' && Number.isFinite(e.heading) &&
-       e.heading>=0 && (typeof e.speed!=='number' || e.speed>0.8)){
-      setHeading(e.heading,'gps');
+    if(navigationActive&&routeEnd){
+      const moved=routeStart?map.distance(routeStart,e.latlng):Infinity;
+      if(moved>30&&Date.now()-lastRerouteAt>18000){routeStart=e.latlng;buildRoute(true);}
     }
   });
-
   map.on('locationerror',()=>toast('Location unavailable. Check GPS permissions.'));
   $('locateBtn').onclick=()=>{
     locate();
@@ -519,13 +438,80 @@ function initUnimapMap() {
   };
   $('layersBtn').onclick=()=>{if(baseMode==='satellite'){map.removeLayer(satellite);darkTiles.addTo(map);baseMode='dark';toast('Dark map enabled')}else{map.removeLayer(darkTiles);satellite.addTo(map);baseMode='satellite';toast('Satellite map enabled')}};
 
-  window.unimapSetStart=(lat,lng)=>{routeStart=L.latLng(lat,lng);toast('Start location set')};
-  window.unimapSetEnd=(lat,lng)=>{routeEnd=L.latLng(lat,lng);toast('Destination set');if(!routeStart&&userMarker)routeStart=userMarker.getLatLng();if(routeStart)buildRoute()};
-  window.unimapNavigate=(lat,lng)=>{routeEnd=L.latLng(lat,lng);closePlace();if(!routeStart&&userMarker)routeStart=userMarker.getLatLng();if(!routeStart){locate();toast('Getting your location…');setTimeout(()=>{if(userMarker){routeStart=userMarker.getLatLng();buildRoute()}},1800);return}buildRoute()};
-  async function buildRoute(){if(!routeStart||!routeEnd)return;navigationActive=true;try{const r=await fetch(`${routeUrl}?start=${routeStart.lat},${routeStart.lng}&end=${routeEnd.lat},${routeEnd.lng}`);if(!r.ok)throw new Error();const d=await r.json();const coords=d.coordinates.map(c=>[c[1],c[0]]);if(routeLine)map.removeLayer(routeLine);routeLine=L.polyline(coords,{color:'#1677ff',weight:6,opacity:.9}).addTo(map);map.fitBounds(routeLine.getBounds(),{padding:[80,80]});$('routeCard').style.display='block';if($('stopNavigation'))$('stopNavigation').style.display='block';$('routeDistance').textContent=Math.round(d.distance)+' m';$('routeDuration').textContent=d.duration}catch{toast('Route could not be created')}}
-  $('routeClose').onclick=()=>{if(routeLine)map.removeLayer(routeLine);routeLine=null;routeStart=null;routeEnd=null;navigationActive=false;map.stopLocate();$('routeCard').style.display='none'};
   let navigationActive=false;
-  function stopNavigation(){navigationActive=false;map.stopLocate();routeStart=null;routeEnd=null;if(routeLine){map.removeLayer(routeLine);routeLine=null;}$('routeCard').style.display='none';toast('Navigation stopped');}
+  let lastRerouteAt=0;
+  let routeRequestInFlight=false;
+  let navigationWatchId=null;
+
+  window.unimapSetStart=(lat,lng)=>{routeStart=L.latLng(lat,lng);toast('Start location set');};
+  window.unimapSetEnd=(lat,lng)=>{routeEnd=L.latLng(lat,lng);toast('Destination set');if(routeStart)buildRoute();};
+
+  function getCurrentPosition(){
+    return new Promise((resolve,reject)=>{
+      if(!navigator.geolocation){reject(new Error('This browser does not support location.'));return;}
+      navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,maximumAge:5000,timeout:20000});
+    });
+  }
+
+  window.unimapNavigate=async(lat,lng)=>{
+    routeEnd=L.latLng(Number(lat),Number(lng));
+    if(!Number.isFinite(routeEnd.lat)||!Number.isFinite(routeEnd.lng)){toast('Invalid destination.');return;}
+    closePlace();
+    startCompass();
+    toast('Getting your current location…');
+    try{
+      const position=await getCurrentPosition();
+      routeStart=L.latLng(position.coords.latitude,position.coords.longitude);
+      if(!userMarker){map.fire('locationfound',{latlng:routeStart,accuracy:position.coords.accuracy||25,heading:position.coords.heading,speed:position.coords.speed});}
+      if(navigationWatchId!==null)navigator.geolocation.clearWatch(navigationWatchId);
+      navigationWatchId=navigator.geolocation.watchPosition(pos=>{
+        const here=L.latLng(pos.coords.latitude,pos.coords.longitude);
+        if(userMarker){userMarker.setLatLng(here);if(accuracyCircle){accuracyCircle.setLatLng(here);accuracyCircle.setRadius(Math.max(pos.coords.accuracy||25,25));}}
+        if(typeof pos.coords.heading==='number'&&pos.coords.heading>=0&&typeof pos.coords.speed==='number'&&pos.coords.speed>0.8&&!compassHasHeading)setHeading(pos.coords.heading,'gps');
+        if(navigationActive&&routeEnd&&routeStart&&map.distance(routeStart,here)>30&&Date.now()-lastRerouteAt>18000){routeStart=here;buildRoute(true);}
+      },err=>console.warn('UNIMAP navigation GPS watch:',err),{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+      await buildRoute();
+    }catch(error){console.warn('UNIMAP navigation location error:',error);toast(error.code===1?'Location permission is required for directions.':'Could not get your location. Try again outdoors.');}
+  };
+
+  async function buildRoute(silent=false){
+    if(!routeStart||!routeEnd||routeRequestInFlight)return;
+    routeRequestInFlight=true;
+    const requestedStart=routeStart;
+    const requestedEnd=routeEnd;
+    try{
+      const params=new URLSearchParams({start:`${requestedStart.lat},${requestedStart.lng}`,end:`${requestedEnd.lat},${requestedEnd.lng}`});
+      const response=await fetch(`${routeUrl}?${params.toString()}`,{headers:{'Accept':'application/json'},credentials:'same-origin'});
+      let data={};try{data=await response.json();}catch{}
+      if(!response.ok)throw new Error(data.error||`Routing service returned HTTP ${response.status}.`);
+      if(!Array.isArray(data.coordinates)||data.coordinates.length<2)throw new Error('The routing service returned an invalid route.');
+      const coords=data.coordinates.map(c=>[Number(c[1]),Number(c[0])]);
+      if(coords.some(c=>!Number.isFinite(c[0])||!Number.isFinite(c[1])))throw new Error('The route contains invalid coordinates.');
+      if(routeLine)map.removeLayer(routeLine);
+      routeLine=L.polyline(coords,{color:'#1677ff',weight:6,opacity:.92,lineCap:'round',lineJoin:'round'}).addTo(map);
+      navigationActive=true;
+      lastRerouteAt=Date.now();
+      map.fitBounds(routeLine.getBounds(),{padding:[80,100]});
+      $('routeCard').style.display='block';
+      if($('stopNavigation'))$('stopNavigation').style.display='block';
+      $('routeDistance').textContent=Number(data.distance)>=1000?(Number(data.distance)/1000).toFixed(2)+' km':Math.round(Number(data.distance))+' m';
+      $('routeDuration').textContent=data.duration||'—';
+      if(!silent)toast('Walking route ready. Follow the blue line.');
+    }catch(error){console.error('UNIMAP route error:',error);if(!silent)toast(error.message||'Route could not be created.');}
+    finally{routeRequestInFlight=false;}
+  }
+
+  function stopNavigation(){
+    navigationActive=false;
+    routeStart=null;routeEnd=null;
+    if(navigationWatchId!==null){navigator.geolocation.clearWatch(navigationWatchId);navigationWatchId=null;}
+    map.stopLocate();
+    if(routeLine){map.removeLayer(routeLine);routeLine=null;}
+    $('routeCard').style.display='none';
+    if($('stopNavigation'))$('stopNavigation').style.display='none';
+    toast('Navigation stopped');
+  }
+  $('routeClose').onclick=stopNavigation;
   if($('stopNavigation'))$('stopNavigation').onclick=stopNavigation;
 
   // Bottom dock: default = one item, collapsed = grabber + nav only, expanded = two items.
