@@ -353,7 +353,10 @@ function initUnimapMap() {
     if(event.type==='deviceorientation'&&now-lastOrientationEventAt<12)return;
     lastOrientationEventAt=now;
     let heading=null,source='sensor';
-    if(typeof event.webkitCompassHeading==='number'&&Number.isFinite(event.webkitCompassHeading)){
+    // iOS Safari exposes its calibrated magnetic-north heading through the
+    // WebKit-prefixed property on `deviceorientation`. A value of -1 means
+    // that the compass cannot currently provide a valid heading.
+    if(typeof event.webkitCompassHeading==='number'&&Number.isFinite(event.webkitCompassHeading)&&event.webkitCompassHeading>=0){
       heading=event.webkitCompassHeading;
     }else if(typeof event.alpha==='number'&&Number.isFinite(event.alpha)){
       // Absolute alpha is north-referenced. Relative alpha is still useful for
@@ -374,9 +377,23 @@ function initUnimapMap() {
     compassStarting=(async()=>{
       if(!('DeviceOrientationEvent'in window)){toast('This device/browser does not expose a compass sensor.');return false;}
       if(typeof DeviceOrientationEvent.requestPermission==='function'){
-        try{const permission=await DeviceOrientationEvent.requestPermission();if(permission!=='granted'){toast('Motion access was not allowed. Enable it in browser settings.');return false;}}
-        catch(error){console.warn('UNIMAP compass permission error:',error);toast('Could not request compass permission.');return false;}
+        try{
+          // On iOS, requesting absolute orientation is essential: it asks for
+          // magnetometer access as well as motion sensors. Without `true`,
+          // Safari may provide gyroscope alpha but no calibrated compass heading.
+          const permission=await DeviceOrientationEvent.requestPermission(true);
+          if(permission!=='granted'){
+            toast('Compass permission was not granted. Allow Motion & Orientation Access in Safari settings, then tap the compass again.');
+            return false;
+          }
+        }catch(error){
+          console.warn('UNIMAP compass permission error:',error);
+          toast('Could not access the iPhone compass. Tap the compass button and allow Motion & Orientation access.');
+          return false;
+        }
       }
+      // iOS Safari delivers webkitCompassHeading on `deviceorientation`;
+      // Android browsers commonly deliver absolute heading on the other event.
       window.addEventListener('deviceorientationabsolute',orientation,true);
       window.addEventListener('deviceorientation',orientation,true);
       compassStarted=true;
