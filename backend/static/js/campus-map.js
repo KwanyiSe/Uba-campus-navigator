@@ -378,10 +378,10 @@ function initUnimapMap() {
       if(!('DeviceOrientationEvent'in window)){toast('This device/browser does not expose a compass sensor.');return false;}
       if(typeof DeviceOrientationEvent.requestPermission==='function'){
         try{
-          // On iOS, requesting absolute orientation is essential: it asks for
-          // magnetometer access as well as motion sensors. Without `true`,
-          // Safari may provide gyroscope alpha but no calibrated compass heading.
-          const permission=await DeviceOrientationEvent.requestPermission(true);
+          // iOS Safari exposes requestPermission() with no arguments. Call it
+          // directly from the user gesture; passing an argument is not part
+          // of the WebKit API and does not request a separate absolute mode.
+          const permission=await DeviceOrientationEvent.requestPermission();
           if(permission!=='granted'){
             toast('Compass permission was not granted. Allow Motion & Orientation Access in Safari settings, then tap the compass again.');
             return false;
