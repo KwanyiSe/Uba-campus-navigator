@@ -301,6 +301,7 @@ function initUnimapMap() {
   let lastSensorHeading=null;
   let lastOrientationEventAt=0;
   let compassUnavailableNotified=false;
+  let hasAbsoluteHeading=false;
   let lastGpsHeadingAt=0;
   let gpsWatchId=null;
 
@@ -357,12 +358,13 @@ function initUnimapMap() {
     // WebKit-prefixed property on `deviceorientation`. A value of -1 means
     // that the compass cannot currently provide a valid heading.
     if(typeof event.webkitCompassHeading==='number'&&Number.isFinite(event.webkitCompassHeading)&&event.webkitCompassHeading>=0){
-      heading=event.webkitCompassHeading;
+      heading=event.webkitCompassHeading+getScreenAngle();
+      hasAbsoluteHeading=true;
     }else if(typeof event.alpha==='number'&&Number.isFinite(event.alpha)){
       // Absolute alpha is north-referenced. Relative alpha is still useful for
       // rotating the arrow as the handset turns, but is not a calibrated compass.
-      if(event.absolute===true){heading=360-event.alpha+getScreenAngle();relativeAlphaReference=null;}
-      else{
+      if(event.absolute===true){heading=360-event.alpha+getScreenAngle();hasAbsoluteHeading=true;}
+      else if(!hasAbsoluteHeading){
         if(relativeAlphaReference===null){relativeAlphaReference=event.alpha;relativeHeadingReference=lastHeading;}
         heading=relativeHeadingReference+(relativeAlphaReference-event.alpha)+getScreenAngle();
         source='relative';
@@ -403,15 +405,13 @@ function initUnimapMap() {
     try{return await compassStarting;}finally{compassStarting=null;}
   }
 
-  let firstCompassGestureHandled=false;
+  // iOS only allows the permission prompt from a completed tap (click/touchend),
+  // not from touchstart/pointerdown, so ask on the first real tap.
   function handleFirstCompassGesture(){
-    if(firstCompassGestureHandled)return;
-    firstCompassGestureHandled=true;
-    // Call directly inside the first user gesture for iOS permission rules.
+    window.removeEventListener('click',handleFirstCompassGesture,true);
     startCompass();
   }
-  window.addEventListener('pointerdown',handleFirstCompassGesture,{once:true,capture:true});
-  window.addEventListener('touchstart',handleFirstCompassGesture,{once:true,capture:true,passive:true});
+  window.addEventListener('click',handleFirstCompassGesture,true);
 
   function locate(){
     startCompass();
@@ -451,7 +451,9 @@ function initUnimapMap() {
   };
   $('compassBtn').onclick=async()=>{
     const ok=await startCompass();
-    if(ok) toast('Compass listening for device direction…');
+    if(!ok)return;
+    toast('Compass listening for device direction…');
+    window.setTimeout(()=>{if(!compassHasHeading)toast('No compass reading. Open in Safari and allow Motion & Orientation.');},2000);
   };
   $('layersBtn').onclick=()=>{if(baseMode==='satellite'){map.removeLayer(satellite);darkTiles.addTo(map);baseMode='dark';toast('Dark map enabled')}else{map.removeLayer(darkTiles);satellite.addTo(map);baseMode='satellite';toast('Satellite map enabled')}};
 

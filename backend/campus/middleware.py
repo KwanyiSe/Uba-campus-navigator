@@ -1,3 +1,6 @@
+import uuid
+from datetime import timezone as dt_timezone, timedelta
+
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F
@@ -5,18 +8,29 @@ from django.utils import timezone
 
 from .models import DailyStats, DailyVisit, SiteVisit, University
 
+# Cameroon is UTC+1 all year, so a new counting day starts at local midnight.
+CAMEROON = dt_timezone(timedelta(hours=1))
+
+
+def visit_date():
+    return timezone.localdate(timezone=CAMEROON)
+
 
 class SiteVisitMiddleware:
-    """Count unique browser sessions once per university per local calendar day.
+    """Count each visitor once per university per day, on successful page loads.
 
-    A database uniqueness constraint, rather than a cache-only flag, prevents
-    concurrent requests and multiple app workers from counting the same session
-    twice. The short cache only throttles SiteVisit.last_visit writes.
+    A visitor is recognised by a long-lived browser cookie, which survives
+    login and logout, and also by account when signed in, so one person using
+    two devices is counted once.
     """
 
-    EXCLUDED_PREFIXES = ("/admin/", "/static/", "/media/", "/health")
-    # Exclude both /health and /health/ so monitoring services cannot create
-    # visitor records even if they omit Django's trailing slash.
+    EXCLUDED_PREFIXES = ("/admin/", "/static/", "/media/", "/health", "/api/")
+    # Monitors and crawlers keep no cookies, so each hit would look like a new person.
+    BOT_AGENTS = ("cron-job.org", "uptimerobot", "pingdom", "bot", "crawler",
+                  "spider", "curl", "wget", "python-requests", "go-http-client",
+                  "render/")
+    COOKIE_NAME = "unimap_visitor"
+    COOKIE_MAX_AGE = 60 * 60 * 24 * 365
     UNIVERSITY_CACHE_SECONDS = 600
     VISIT_TOUCH_SECONDS = 600
 
@@ -24,28 +38,54 @@ class SiteVisitMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.method not in ("GET", "HEAD") or request.path.startswith(self.EXCLUDED_PREFIXES):
-            return self.get_response(request)
-
+        response = self.get_response(request)
         try:
-            university = self._get_university(request.path)
-            if university is not None:
-                if not request.session.session_key:
-                    request.session.create()
-                session_key = request.session.session_key
-                today = timezone.localdate()
-                touch_key = f"unimap:sitevisit-touch:{session_key}:{university.pk}"
-                if cache.add(touch_key, "1", timeout=self.VISIT_TOUCH_SECONDS):
-                    try:
-                        self._record_visit(request, university.pk, session_key, today)
-                    except Exception:
-                        cache.delete(touch_key)
-                        raise
+            if self._is_page_view(request, response):
+                self._count(request, response)
         except Exception:
             # Analytics are non-critical: never prevent the requested page loading.
             pass
+        return response
 
-        return self.get_response(request)
+    def _is_page_view(self, request, response):
+        agent = request.headers.get("User-Agent", "").lower()
+        purpose = (request.headers.get("Sec-Purpose", "")
+                   + request.headers.get("Purpose", "")).lower()
+        return (
+            request.method == "GET"
+            and not request.path.startswith(self.EXCLUDED_PREFIXES)
+            and response.status_code == 200
+            and response.get("Content-Type", "").startswith("text/html")
+            and bool(agent)
+            and not any(bot in agent for bot in self.BOT_AGENTS)
+            and "prefetch" not in purpose
+        )
+
+    def _count(self, request, response):
+        university = self._get_university(request.path)
+        if university is None:
+            return
+
+        visitor = request.get_signed_cookie(self.COOKIE_NAME, default=None)
+        if not visitor:
+            visitor = uuid.uuid4().hex
+            response.set_signed_cookie(
+                self.COOKIE_NAME, visitor, max_age=self.COOKIE_MAX_AGE,
+                httponly=True, samesite="Lax",
+                secure=request.is_secure()
+                or request.headers.get("X-Forwarded-Proto") == "https",
+            )
+
+        user = getattr(request, "user", None)
+        account = f"user:{user.pk}" if user and user.is_authenticated else None
+        today = visit_date()
+        touch_key = f"unimap:visit:{today}:{visitor}:{account}:{university.pk}"
+        if cache.add(touch_key, "1", timeout=self.VISIT_TOUCH_SECONDS):
+            try:
+                self._record_visit(university.pk, visitor, account, today)
+            except Exception:
+                cache.delete(touch_key)
+                raise
 
     @classmethod
     def _get_university(cls, path):
@@ -66,25 +106,26 @@ class SiteVisitMiddleware:
         return University(pk=university_id) if university_id else None
 
     @staticmethod
-    def _record_visit(request, university_id, session_key, today):
-        now = timezone.now()
+    def _record_visit(university_id, visitor, account, today):
         with transaction.atomic():
             visit, created = SiteVisit.objects.get_or_create(
-                session_key=session_key,
+                session_key=visitor,
                 defaults={"university_id": university_id},
             )
             if not created:
                 SiteVisit.objects.filter(pk=visit.pk).update(
-                    last_visit=now, university_id=university_id
+                    last_visit=timezone.now(), university_id=university_id
                 )
 
-            # This unique insert is the source of truth for daily unique visitors.
-            daily_visit, counted_today = DailyVisit.objects.get_or_create(
-                session_key=session_key,
-                university_id=university_id,
-                date=today,
-            )
-            if counted_today:
+            # Count only if neither this browser nor this account was seen today.
+            # The unique constraint on DailyVisit stops concurrent double counts.
+            is_new = [
+                DailyVisit.objects.get_or_create(
+                    session_key=key, university_id=university_id, date=today
+                )[1]
+                for key in (visitor, account) if key
+            ]
+            if all(is_new):
                 stats, _ = DailyStats.objects.get_or_create(
                     university_id=university_id, date=today
                 )

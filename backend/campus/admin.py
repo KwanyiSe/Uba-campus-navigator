@@ -2,6 +2,7 @@ from django.contrib.admin import AdminSite
 from django.contrib import admin
 from django.utils import timezone
 from django.db import models
+from .middleware import visit_date
 from .models import Building, SiteVisit, DailyStats, University, CampusAdminUser
 from django.contrib.auth.models import User, Group
 from accounts.models import Profile
@@ -52,7 +53,7 @@ except AlreadyRegistered:
 # ---------------------------
 def admin_index(request):
     """Show consistent campus-wide analytics to every admin account."""
-    today = timezone.localdate()
+    today = visit_date()
     total_visitors = DailyStats.objects.aggregate(
         total=models.Sum("visitors")
     )["total"] or 0

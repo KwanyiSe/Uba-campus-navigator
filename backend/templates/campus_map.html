@@ -7,7 +7,7 @@
 new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
 j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
-})(window,document,'script','dataLayer','GTM-5BGB4NDM');</script>
+})(window,document,'script','dataLayer','GTM-PF2DN25X');</script>
 <!-- End Google Tag Manager -->
 
 <meta charset="utf-8">
@@ -17,7 +17,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>UNIMAP — Campus Map</title>
 <link rel="manifest" href="{% static 'pwa/manifest.json' %}">
-<link rel="stylesheet" href="{% static 'css/campus-map.css' %}?v=20261204-ios-compass-permission-fix2">
+<link rel="stylesheet" href="{% static 'css/campus-map.css' %}?v=20261211-compass">
 <link rel="apple-touch-icon" href="{% static 'pwa/icon-192.png' %}">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
       onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'">
@@ -60,7 +60,7 @@ window.__unimapLeafletReady = (async function () {
 </script></head>
 <body>
 <!-- Google Tag Manager (noscript) -->
-<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-5BGB4NDM"
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-PF2DN25X"
 height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 <!-- End Google Tag Manager (noscript) -->
 <div id="map"></div>
@@ -312,7 +312,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   try {
     await window.__unimapLeafletReady;
     const appScript = document.createElement("script");
-    appScript.src = "{% static 'js/campus-map.js' %}?v=20261204-ios-compass-permission-fix2";
+    appScript.src = "{% static 'js/campus-map.js' %}?v=20261211-compass";
     appScript.onerror = () => {
       if (activity) activity.innerHTML = '<div class="activity-card"><div class="activity-main"><div class="activity-title">UNIMAP map script failed to load</div><div class="activity-sub">Refresh the page. If the issue continues, check the static-file deployment.</div></div></div>';
       console.error("UNIMAP: campus-map.js failed to load.");
@@ -326,7 +326,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 </script>
 <script>
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register("{% static 'pwa/service-worker.js' %}?v=20261204-ios-compass-permission-fix2").catch(console.error));
+  window.addEventListener('load', () => navigator.serviceWorker.register("{% static 'pwa/service-worker.js' %}?v=20261211-compass").catch(console.error));
 }
 </script>
 </body>

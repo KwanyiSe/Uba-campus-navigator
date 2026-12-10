@@ -1,4 +1,4 @@
-const CACHE_NAME = "unimap-static-v13";
+const CACHE_NAME = "unimap-static-v15";
 const APP_SHELL = [
   "/static/css/shared.css",
   "/static/css/campus-map.css",
